@@ -1,6 +1,43 @@
 import { Request, Response } from 'express';
 import Chat from '../models/Chat';
 import User from '../models/User';
+import { analyzeMessageSafety } from '../services/aiService';
+import { hashMessage } from '../services/blockchainService';
+
+export const markAsRead = async (req: any, res: Response): Promise<void> => {
+  const { chatId } = req.params;
+
+  try {
+    const chat = await Chat.findById(chatId);
+    if (!chat) {
+      res.status(404).json({ message: 'Chat not found' });
+      return;
+    }
+
+    let updated = false;
+    chat.messages.forEach((msg: any) => {
+      const senderId = String(msg.sender || msg.senderId);
+      if (senderId !== String(req.user._id) && msg.status !== 'read') {
+        msg.status = 'read';
+        updated = true;
+      }
+    });
+
+    if (updated) {
+      // Also update chat unreadCount to 0 for this user (if implemented), but we'll just save messages
+      await chat.save();
+      chat.participants.forEach(participantId => {
+        req.app.get('io').to(participantId.toString()).emit('messagesRead', {
+          chatId: chat._id
+        });
+      });
+    }
+
+    res.status(200).json({ message: 'Messages marked as read' });
+  } catch (error) {
+    res.status(500).json({ message: 'Server Error' });
+  }
+};
 
 export const getChats = async (req: any, res: Response): Promise<void> => {
   try {
@@ -10,7 +47,24 @@ export const getChats = async (req: any, res: Response): Promise<void> => {
     .populate('participants', 'name avatar status')
     .sort({ updatedAt: -1 });
 
-    res.json(chats);
+    const chatsWithUnreadCount = chats.map(chat => {
+      const chatObj: any = chat.toObject();
+      const currentUserId = String(req.user._id);
+      
+      let unread = 0;
+      if (chatObj.messages && Array.isArray(chatObj.messages)) {
+        chatObj.messages.forEach((msg: any) => {
+          const senderId = String(msg.sender || msg.senderId);
+          if (senderId !== currentUserId && msg.status !== 'read') {
+            unread++;
+          }
+        });
+      }
+      chatObj.unreadCount = unread;
+      return chatObj;
+    });
+
+    res.json(chatsWithUnreadCount);
   } catch (error) {
     res.status(500).json({ message: 'Server Error' });
   }
@@ -59,18 +113,60 @@ export const sendMessage = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
+    const timestamp = Date.now();
+    const senderId = String(req.user._id);
+
+    // Generate real SHA-256 blockchain hash
+    const blockchainHash = hashMessage(senderId, content, timestamp);
+
     const newMessage = {
       sender: req.user._id,
       content,
-      timestamp: Date.now(),
-      aiAnalysis: { label: 'Safe', isAnalyzing: false },
-      blockchain: { hash: '0x' + Math.random().toString(16).substr(2, 64), verified: true }
+      status: 'sent',
+      timestamp,
+      aiAnalysis: { label: 'Safe', isAnalyzing: true },
+      blockchain: { hash: blockchainHash, verified: true }
     };
 
     chat.messages.push(newMessage as any);
     await chat.save();
 
-    res.status(201).json(newMessage);
+    const savedMessage = chat.messages[chat.messages.length - 1];
+
+    // Emit immediately so the UI is responsive
+    chat.participants.forEach(participantId => {
+      req.app.get('io').to(participantId.toString()).emit('newMessage', {
+        chatId: chat._id,
+        message: savedMessage
+      });
+    });
+
+    res.status(201).json(savedMessage);
+
+    // Run AI analysis asynchronously (non-blocking)
+    analyzeMessageSafety(content).then(async (analysis) => {
+      try {
+        const updatedChat = await Chat.findById(chatId);
+        if (!updatedChat) return;
+
+        const msg: any = updatedChat.messages.id(savedMessage._id);
+        if (msg) {
+          msg.aiAnalysis = { label: analysis.label, reason: analysis.reason, isAnalyzing: false };
+          await updatedChat.save();
+
+          // Notify all participants of the AI analysis result
+          updatedChat.participants.forEach(participantId => {
+            req.app.get('io').to(participantId.toString()).emit('aiAnalysisComplete', {
+              chatId: updatedChat._id,
+              messageId: savedMessage._id,
+              aiAnalysis: msg.aiAnalysis
+            });
+          });
+        }
+      } catch (err) {
+        console.error('AI analysis update failed:', err);
+      }
+    });
   } catch (error) {
     res.status(500).json({ message: 'Server Error' });
   }

@@ -3,10 +3,12 @@ import mongoose from 'mongoose';
 const messageSchema = new mongoose.Schema({
   sender: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   content: { type: String, required: true },
+  timestamp: { type: Number, default: () => Date.now() },
   type: { type: String, default: 'text', enum: ['text', 'image', 'voice'] },
   status: { type: String, default: 'sent', enum: ['sent', 'delivered', 'read'] },
   aiAnalysis: {
     label: { type: String, default: 'Safe' },
+    reason: { type: String },
     isAnalyzing: { type: Boolean, default: false }
   },
   blockchain: {
