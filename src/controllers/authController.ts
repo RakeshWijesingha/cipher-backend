@@ -150,3 +150,26 @@ export const addContact = async (req: any, res: Response): Promise<void> => {
     res.status(500).json({ message: 'Server Error' });
   }
 };
+
+export const logoutUser = async (req: any, res: Response): Promise<void> => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (user) {
+      user.status = 'offline';
+      user.lastSeen = new Date();
+      await user.save();
+      
+      const io = req.app.get('io');
+      if (io) {
+        io.emit('userStatusChanged', {
+          userId: user._id,
+          status: 'offline'
+        });
+      }
+    }
+    res.status(200).json({ message: 'Logged out successfully' });
+  } catch (error) {
+    res.status(500).json({ message: 'Server Error' });
+  }
+};
+
