@@ -125,7 +125,7 @@ export const sendMessage = async (req: any, res: Response): Promise<void> => {
       status: 'sent',
       timestamp,
       aiAnalysis: { label: 'Safe', isAnalyzing: true },
-      blockchain: { hash: blockchainHash, verified: true }
+      blockchain: { hash: blockchainHash, verified: false }
     };
 
     chat.messages.push(newMessage as any);
